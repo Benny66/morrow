@@ -9,6 +9,7 @@
 | `main.go` | 应用入口，wails 启动配置（窗口/绑定/assets/错误格式化） |
 | `app.go` | App 结构体与绑定方法（前端可直接调用的 Go 方法都在这） |
 | `pet_window.go` | 桌面宠物窗口的建窗参数与尺寸换算（透明 + 置顶 + 位置还原） |
+| `pet_cursor.go` | macOS 全局光标邻近感知（读 `pet-mousepos` 采样器 stdout，按距离发 `pet:cursor`；仅 darwin 编译） |
 | `pet_bubble.go` | 宠物气泡扩窗的窗口接线（工作区选择、扩窗状态、还原、持久化反算） |
 | `pet_bubble_geometry.go` | 气泡扩窗的几何纯函数（底边锚定 / 工作区夹取 / 基础矩形反算） |
 | `sit_runtime.go` | 久坐感知运行时：5 秒 tick、Tracker 编排、前台应用采样、气泡/预算、主动休息与锁屏抵扣 |
@@ -25,7 +26,7 @@
 |---|---|
 | `internal/model/` | 数据模型 + `AllModels()` 注册表（模型唯一真相） |
 | `internal/database/` | gorm + SQLite 连接、模型迁移执行（含 reminders 旧表重建迁移） |
-| `internal/service/` | 业务服务层（绑定方法经此访问数据库；`reminder.go` 提醒 CRUD、`quickadd.go` AI 快速添加、`pet.go` 宠物素材包、`scenario_template.go` 场景模板实例化、`sit.go` 久坐会话/休息/发言/抵扣/应用画像与原生日聚合） |
+| `internal/service/` | 业务服务层（绑定方法经此访问数据库；`reminder.go` 提醒 CRUD、`quickadd.go` AI 快速添加、`pet.go` 宠物素材包（三种形态 builtin/sprite/image：图集与单图包的读取、导入、单图落盘）、`scenario_template.go` 场景模板实例化、`sit.go` 久坐会话/休息/发言/抵扣/应用画像与原生日聚合） |
 | `internal/service/export.go` | 数据库导出：`VACUUM INTO` 一致性快照、可选排除应用/久坐表、POSIX 0600 |
 | `internal/appdir/` | **单一真相**：应用数据目录（数据库/配置/日志/崩溃日志同目录） |
 | `internal/appinfo/` | 版本/平台/关键路径（版本注入目标见 `scripts/package.sh`） |
@@ -43,7 +44,7 @@
 | `internal/sit/` | 久坐领域层：全局时钟/分级空闲/情绪/专注会话/软提醒策略/记忆/文案/类别与对外契约 |
 | `internal/scenariotemplate/` | 场景模板唯一真相：5 个内置模板、目录、按目标过滤/按工作时段裁切/目标夹取的纯函数 |
 | `internal/ai/` | OpenAI 兼容的最小客户端（计划生成 + `quickadd.go` 一次性/周期草稿解析；`parse.go` 容错 JSON） |
-| `internal/guard/` | 架构护栏（以 go test 形式运行，含契约护栏、**前端镜像一致性**护栏与**预警措辞单一出处**护栏 `warning_wording_test.go`） |
+| `internal/guard/` | 架构护栏（以 go test 形式运行，含契约护栏、**前端镜像一致性**护栏、**预警措辞单一出处**护栏 `warning_wording_test.go`，以及 3D 宠物的 clip 与资产护栏 `petmodel_test.go`） |
 
 ## 前端（`frontend/src/`）
 
@@ -63,7 +64,8 @@
 | `lib/sit.ts` | **契约**：久坐状态/情绪/语气/类别/动作镜像与展示标签（不含应用名） |
 | `lib/template.ts` | 场景模板展示文案（提醒日程 / 类型标签 / 下一次计划提醒格式化） |
 | `lib/attachment.ts` | 附件展示常量与文件名/类型判断（真正限额在 Go 侧 `ai_input.go`） |
-| `lib/pet.ts` | 宠物渲染的单一真相（图集布局 / 动画行序 / 帧率；与素材约定对齐，无 Go 侧镜像） |
+| `lib/pet.ts` | 宠物渲染的单一真相（素材形态 `PetKind` 与槽位 `PetSlot` 的 Go 镜像、图集布局 / 动画行序 / 帧率、单图的呼吸/摇摆/眨眼参数、3D 模型的 clip 清单 `PET_MODEL_CLIPS` 与状态映射 `PET_ANIM_CLIP`） |
+| `lib/pet-model.ts` | **3D 渲染层**（`createPetModel`：three.js 的 WebGL 渲染器 / 正交相机自动 fit / `AnimationMixer` 播放 GLB clip / 帧率节流 / `dispose` 释放上下文；只在 `Pet.vue` 里动态 import） |
 | `lib/app.ts` | **契约**：应用级事件（`onSecondInstance`）与启动参数 |
 | `lib/log.ts` | **契约**：前端日志出口 + 全局错误兜底（唯一正确出口） |
 | `composables/` | 组合式函数（`useEvent` 自动解绑、`usePagedList` 列表加载） |
@@ -83,6 +85,10 @@
 | `scripts/package.sh` | 打包（dmg / NSIS 安装器） |
 | `scripts/release.sh` | 版本号 + 打包 + release 说明 |
 | `scripts/smoke.sh` | 冒烟测试（构建 → 启动 → 断言 → 清理） |
+| `scripts/smoke-pet-model.sh` | 3D 宠物冒烟（`make smoke-pet`）：隔离数据目录启动，断言 `app.log` 有「3D 模型已就绪」且无回退 |
+| `frontend/public/models/` | 内置 3D 资产（`pet-cat.glb`：10 个 animation、无 skin 无贴图；`pet-cat-thumb.png`：卡片墙缩略图）。vite 的 `publicDir` 原样复制进 `dist`，再被根包 `//go:embed` |
+| `tools/blender/petcat/` | 内置 3D 猫的**资产生产脚本**（`build_cat.py`：程序化建模 + 12 个 Action + GLB 导出 + 缩略图渲染；改资产只改脚本重跑，不在 Blender 里手工改） |
+| `tools/mousepos/main.swift` | macOS 全局光标采样器（25Hz 读 `CGEvent(source: nil)?.location`，编进 `.app` 的 `pet-mousepos`，无 cgo / 无辅助功能权限） |
 | `frontend/scripts/check-entry-tla.mjs` | 产物护栏：入口 chunk 含顶层 await 会让打包版白屏（挂在 `npm run build` 之后） |
 | `build/darwin/` | macOS 打包资源（Info.plist、dmg 背景模板） |
 | `build/windows/` | Windows 打包资源（manifest、NSIS 脚本） |

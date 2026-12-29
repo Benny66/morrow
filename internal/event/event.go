@@ -30,6 +30,18 @@ const (
 	// 平移到那条窄边里"是纯视觉问题，只有前端能决定。故后端把窗口移出去之后必须
 	// 把"现在贴在哪个边"告诉前端，否则用户看到的是宠物凭空消失。
 	ActionDock = "dock"
+	// ActionAppearance 宠物形象被换掉了（domain 为 pet），前端应重新加载素材。
+	//
+	// 【为什么不能只靠 4 秒轮询】形象可以由"拖一张图到宠物身上"直接改变，
+	// 那一刻用户正盯着宠物——再等最多 4 秒才换装，看起来就像拖放没生效。
+	// 载荷同时带 ok/message：拖进来的不是图片时，宠物要能当场说一句。
+	ActionAppearance = "appearance"
+	// ActionCursor 全局光标靠近 / 离开宠物（domain 为 pet）。
+	//
+	// 【为什么需要它】宠物窗口只有 96×104 的画布，只靠窗内 mousemove 时，
+	// 光标从猫旁边经过不会有任何反应。Go 侧采样全局光标位置，按与宠物窗口的距离
+	// 算出归一化方向与 near 标志，实时推给前端叠加层；事件名与 EventAction 镜像双向校验。
+	ActionCursor = "cursor"
 	// ActionShowPending 菜单栏「查看待处理」入口触发（domain 为 app，US-16）。
 	//
 	// 【为什么单独一个 action 而不是复用 Changed】Changed 的语义是「数据变了，

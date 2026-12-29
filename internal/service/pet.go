@@ -13,7 +13,7 @@ package service
 // 故本文件里没有一行 gorm：宠物的真相就是磁盘上的目录。
 //
 // 三种素材来源统一成一个 PetPack 视图（见 PetPack 注释）：
-//   - builtin：程序化绘制（前端 SVG/CSS），没有精灵图；
+//   - builtin：内置（3D 猫是 kind=model 的 GLB 静态资产，小满是程序化绘制），没有精灵图；
 //   - codex：直接复用 ~/.codex/pets/<id>/pet.json（只读，不修改该目录）；
 //   - imported：用户手动导入，复制到 <数据目录>/pets/<id>/ 后由本服务接管。
 
@@ -44,6 +44,34 @@ const (
 	PetSourceImported = "imported"
 )
 
+// 宠物素材形态（单一真相）：决定【怎么画】，与 PetSource*（包从哪来）正交。
+//
+// 为什么必须分开：source 回答「这个包是内置的、Codex 的、还是导入的」，
+// kind 回答「它是一张图还是一张图集」。两者可以任意组合——例如将来
+// Codex 目录里出现单图包，就是 source=codex + kind=image；
+// 若把形态塞进 source，这两件事就再也没法同时表达。
+const (
+	// PetKindBuiltin 程序化绘制（前端 SVG），没有任何素材文件。
+	PetKindBuiltin = "builtin"
+	// PetKindSprite 8 列 × 9 行图集，按行取动作（codexpet 生态的约定）。
+	PetKindSprite = "sprite"
+	// PetKindImage 单张静态图 + 前端程序化动效（用户在设置页传一张图得到的形态）。
+	PetKindImage = "image"
+	// PetKindModel 3D 模型（GLB），前端用 three.js 实时渲染并播放动画。
+	// 素材是随应用发布的静态资产（见 petModelAssetPath），不走 base64 通道。
+	PetKindModel = "model"
+)
+
+// 单图素材包的槽位名（单一真相）：清单里的 images 键名与绑定方法的 slot 参数共用。
+const (
+	// PetSlotIdle 待机主图。单图包必须提供，缺它这个包不成立。
+	PetSlotIdle = "idle"
+	// PetSlotHappy 庆祝图（可选）。缺失时前端用主图 + 庆祝徽记表达。
+	PetSlotHappy = "happy"
+	// PetSlotBlink 闭眼图（可选）。与主图同源、仅眼部不同，用于眨眼。
+	PetSlotBlink = "blink"
+)
+
 // 宠物包的约定文件名与限制。
 const (
 	// petManifestFile 宠物包清单文件名（codexpet 生态的约定）。
@@ -62,8 +90,39 @@ const (
 	maxPetIDLength = 64
 )
 
+// 内置 3D 宠物包的静态资产路径（单一真相）。
+//
+// 【为什么由 Go 下发、前端不硬编码】这两个路径是"Go 说有哪些资产"与"磁盘上真有这些文件"
+// 之间的接缝：前端只消费 PetPack.ModelPath/ModelThumbPath，护栏再把这里的常量值
+// 与 frontend/public/ 下的实际文件绑死（把它们挪走或改名都会变红）。
+// 路径相对前端静态根（vite 的 publicDir = frontend/public），故不带 public/ 前缀。
+//
+// 【命名不要改】护栏按命名约定取常量值（parseGoConstValues 的前缀匹配），
+// 改名会让那条护栏取不到值而 Fatal。
+const (
+	// petModelAssetPath 内置 3D 猫的 GLB 模型相对路径。
+	petModelAssetPath = "models/pet-cat.glb"
+	// petModelThumbPath 内置 3D 猫的卡片墙缩略图相对路径（透明底 PNG）。
+	petModelThumbPath = "models/pet-cat-thumb.png"
+)
+
 // codexPetsRelativePath 是 Codex 客户端宠物包相对用户主目录的位置（只读复用）。
 var codexPetsRelativePath = filepath.Join(".codex", "pets")
+
+// 单图动效的默认值与合法区间。
+//
+// 上限而不是"随便填"：这两个数字直接乘进 CSS 变换，用户手改清单写成 5
+// 会让宠物在屏幕上抽风；越界一律回落默认值（与 PetScaleValue 的取舍一致）。
+const (
+	// defaultPetMotionBob 默认呼吸幅度（占画面高度的 2%，肉眼可见但不夸张）。
+	defaultPetMotionBob = 0.02
+	// maxPetMotionBob 呼吸幅度上限（8%）。
+	maxPetMotionBob = 0.08
+	// defaultPetMotionSway 默认摇摆倍数（1 = 基准角度）。
+	defaultPetMotionSway = 1.0
+	// maxPetMotionSway 摇摆倍数上限（2 = 基准角度的两倍）。
+	maxPetMotionSway = 2.0
+)
 
 // PetPack 是一个可用的宠物素材包。
 //
@@ -78,10 +137,41 @@ type PetPack struct {
 	Description string `json:"description"`
 	// Source 来源，取值见 PetSource* 常量。
 	Source string `json:"source"`
-	// SpritePath 精灵图在素材包目录内的相对路径；空表示 builtin（无需精灵图）。
+	// Kind 形态，取值见 PetKind* 常量。前端据此决定渲染方式，
+	// 【不要】再用 HasSprite 反推形态——单图包也没有「精灵图」。
+	Kind string `json:"kind"`
+	// SpritePath 精灵图在素材包目录内的相对路径；空表示没有图集（builtin / image）。
 	SpritePath string `json:"sprite_path"`
-	// HasSprite 是否真的有可用精灵图（前端据此决定渲染方式）。
+	// HasSprite 是否真的有可用图集（仅 sprite 形态可能为 true）。
+	//
+	// 保留它是为了不让既有调用方（含设置页脚注文案）因新增 kind 而失效；
+	// 新代码请判 Kind。
 	HasSprite bool `json:"has_sprite"`
+	// Slots 单图包实际提供的槽位（取值见 PetSlot* 常量，按 idle/happy/blink 顺序）。
+	// 仅 image 形态非空；sprite 与 builtin 恒为空。
+	Slots []string `json:"slots,omitempty"`
+	// Motion 程序化动效参数（已归一化，前端直接消费，不再自己夹取）。
+	// 仅 image 形态有意义。
+	Motion PetMotion `json:"motion"`
+	// ModelPath 3D 模型在前端静态根下的相对路径；空表示没有模型（只有 model 形态非空）。
+	//
+	// 前端用 new URL(pack.model_path, document.baseURI) 组地址，不要自己拼字符串。
+	ModelPath string `json:"model_path,omitempty"`
+	// ModelThumbPath 模型包在卡片墙上的静态缩略图相对路径（透明底 PNG）。
+	// 仅 model 形态非空——缩略图是离线渲的静态图，不为它初始化 WebGL。
+	ModelThumbPath string `json:"model_thumb_path,omitempty"`
+}
+
+// PetMotion 是单图形态的程序化动效参数。
+//
+// 【为什么由后端下发而不是让前端读清单】清单是用户可写的 JSON，
+// 前端若自己去读就会多出一条"解析素材包"的路径；而这里已经在解析了，
+// 顺手归一化后随 PetPack 一起给出去，前端只消费数字。
+type PetMotion struct {
+	// Bob 呼吸的纵向幅度（相对高度的比例）。
+	Bob float64 `json:"bob"`
+	// Sway 摇摆幅度的倍数（1 = 默认角度）。
+	Sway float64 `json:"sway"`
 }
 
 // petManifest 是 pet.json 里本服务关心的字段。
@@ -97,11 +187,17 @@ type petManifest struct {
 	DisplayName string `json:"displayName"`
 	// Description 说明。
 	Description string `json:"description"`
+	// Kind 形态（sprite / image）。缺失视为 sprite——老包全部属于这种情况。
+	Kind string `json:"kind,omitempty"`
+	// Images 单图形态的槽位 → 相对路径（键为 idle/happy/blink）。
+	Images map[string]string `json:"images,omitempty"`
+	// Motion 单图形态的程序化动效参数（原样保留，读取时归一化）。
+	Motion map[string]float64 `json:"motion,omitempty"`
 	// SpriteVersionNumber 图集版本号。本服务不校验版本（只支持 v1 的 8×9 布局），
 	// 但会原样写回导入后的清单，保留来源信息。
-	SpriteVersionNumber int `json:"spriteVersionNumber"`
+	SpriteVersionNumber int `json:"spriteVersionNumber,omitempty"`
 	// SpritesheetPath 图集相对路径，缺省时按约定文件名探测。
-	SpritesheetPath string `json:"spritesheetPath"`
+	SpritesheetPath string `json:"spritesheetPath,omitempty"`
 }
 
 // petRoot 是一个宠物包根目录及其来源标记。
@@ -133,8 +229,10 @@ func (s *Service) ListPetPacks(appName string) ([]PetPack, error) {
 		}
 	}
 
-	out := make([]PetPack, 0, len(byID)+1)
-	out = append(out, builtinPetPack())
+	out := make([]PetPack, 0, len(byID)+2)
+	// 两个内置包固定排在前面，顺序写死（不随 map 遍历变化）：
+	// 3D 猫是全新安装的默认，小满紧随其后。
+	out = append(out, builtinCatPetPack(), builtinSproutPetPack())
 	// 分组输出：内置 → 导入的 → Codex 复用的，各自按名称排序。
 	// 固定顺序是为了让下拉框在多次打开之间不跳动（map 遍历顺序是随机的）。
 	for _, source := range []string{PetSourceImported, PetSourceCodex} {
@@ -155,13 +253,89 @@ func (s *Service) ListPetPacks(appName string) ([]PetPack, error) {
 	return out, nil
 }
 
-// builtinPetPack 返回内置宠物包（程序化绘制，无素材文件）。
-func builtinPetPack() PetPack {
+// GetPetPack 返回单个素材包的元信息；找不到时返回 nil（不是错误）。
+//
+// 【为什么需要它】前端要知道"这个包该按哪种形态画"，而形态不是配置项、
+// 是磁盘上的清单说了算。让宠物窗口每 4 秒轮询时顺带扫一遍全部目录太浪费，
+// 故只在形象 ID 变化时按 ID 取一次。
+func (s *Service) GetPetPack(appName, packID string) (*PetPack, error) {
+	id := sanitizePetID(packID)
+	if id == "" {
+		return nil, apperr.Validation("宠物包 ID 非法")
+	}
+	// 内置包不出现在任何素材目录里（也没有目录），只能在这里分发。
+	if pack, ok := builtinPetPackByID(id); ok {
+		return &pack, nil
+	}
+
+	roots, err := s.petRoots(appName)
+	if err != nil {
+		return nil, err
+	}
+	// 与 GetPetImage 同序（导入的包优先）。
+	for i := len(roots) - 1; i >= 0; i-- {
+		dir := filepath.Join(roots[i].dir, id)
+		if !isInside(dir, roots[i].dir) {
+			continue
+		}
+		pack, ok := readPetPack(dir, roots[i].source)
+		if !ok || pack.ID != id {
+			continue
+		}
+		return &pack, nil
+	}
+	return nil, nil
+}
+
+// isBuiltinPackID 判断 id 是否是内置包的保留 ID（3D 猫与小满两个都算）。
+//
+// 【为什么要有它】内置 ID 是保留字：任何判定"这个 ID 是不是内置包"的地方都必须
+// 【两个都算】。只判其中一个的症状是——用户导入一个叫 builtin 的图集包，
+// 结果被当成小满，或 GetPetImage 放它进了素材读取分支。判定收口在这一处（铁律 1）。
+func isBuiltinPackID(id string) bool {
+	return id == config.DefaultPetPackID || id == config.SproutPetPackID
+}
+
+// builtinPetPackByID 按内置 ID 分发到对应的内置包；非内置 ID 返回 false。
+func builtinPetPackByID(id string) (PetPack, bool) {
+	if !isBuiltinPackID(id) {
+		return PetPack{}, false
+	}
+	if id == config.SproutPetPackID {
+		return builtinSproutPetPack(), true
+	}
+	return builtinCatPetPack(), true
+}
+
+// builtinCatPetPack 返回内置的 3D 猫宠物包（默认包）。
+//
+// 它带 ModelPath/ModelThumbPath：模型是随应用发布的静态资产，由 Go 下发路径、
+// 前端用 new URL(...) 组地址去取（见 petModelAssetPath 的注释）。
+func builtinCatPetPack() PetPack {
 	return PetPack{
-		ID:          config.DefaultPetPackID,
+		ID:             config.DefaultPetPackID,
+		Name:           "小猫",
+		Description:    "内置的 3D 小猫，实时渲染，会自己换姿态",
+		Source:         PetSourceBuiltin,
+		Kind:           PetKindModel,
+		SpritePath:     "",
+		HasSprite:      false,
+		ModelPath:      petModelAssetPath,
+		ModelThumbPath: petModelThumbPath,
+	}
+}
+
+// builtinSproutPetPack 返回内置的程序化绘制形象「小满」（无素材文件）。
+//
+// 它的名字与描述沿用原内置包的内容：这是老用户一直看到的那个形象，
+// 只是默认包换成了 3D 猫之后它需要自己的 ID（见 config.SproutPetPackID 的注释）。
+func builtinSproutPetPack() PetPack {
+	return PetPack{
+		ID:          config.SproutPetPackID,
 		Name:        "内置小宠",
 		Description: "程序化绘制的占位形象，无需任何素材文件",
 		Source:      PetSourceBuiltin,
+		Kind:        PetKindBuiltin,
 		SpritePath:  "",
 		HasSprite:   false,
 	}
@@ -224,9 +398,9 @@ func readPetPack(dir, source string) (PetPack, bool) {
 		// 清单没写 id 时用目录名兜底：目录名天然唯一，且用户看得懂。
 		id = sanitizePetID(filepath.Base(dir))
 	}
-	// ID 与内置包同名会让下拉框出现两个「builtin」且 SetPetSettings 无法区分，
+	// ID 与任一内置包同名会让下拉框出现两个同名项且 SetPetSettings 无法区分，
 	// 故直接跳过（内置包永远赢）。
-	if id == "" || id == config.DefaultPetPackID {
+	if id == "" || isBuiltinPackID(id) {
 		return PetPack{}, false
 	}
 
@@ -234,34 +408,131 @@ func readPetPack(dir, source string) (PetPack, bool) {
 	if name == "" {
 		name = id
 	}
+
+	kind := normalizePetKind(manifest.Kind)
+	if kind == PetKindImage {
+		slots, ok := petImageSlots(dir, manifest)
+		if !ok {
+			// 【这条必须有日志】没有主图的单图包在界面上表现为"我传了图却没有这个形象"，
+			// 不报错、不崩溃，是最难自查的一类失效。
+			slog.Warn("单图宠物包缺少可用的 idle 图，已跳过", "path", dir)
+			return PetPack{}, false
+		}
+		return PetPack{
+			ID:          id,
+			Name:        name,
+			Description: strings.TrimSpace(manifest.Description),
+			Source:      source,
+			Kind:        kind,
+			Slots:       slots,
+			Motion:      manifest.motionValue(),
+		}, true
+	}
+
 	sheet, hasSheet := findPetSheet(dir, manifest.SpritesheetPath)
 	return PetPack{
 		ID:          id,
 		Name:        name,
 		Description: strings.TrimSpace(manifest.Description),
 		Source:      source,
+		Kind:        PetKindSprite,
 		SpritePath:  sheet,
 		HasSprite:   hasSheet,
+		Motion:      defaultPetMotion(),
 	}, true
+}
+
+// normalizePetKind 把清单里的形态字段归一为已知取值。
+//
+// 未知写法（拼错、留空、老包没有这个字段）一律当作 sprite：
+// 那是历史上唯一存在的形态，回落它至少不会让一个本来能用的包消失。
+func normalizePetKind(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), PetKindImage) {
+		return PetKindImage
+	}
+	return PetKindSprite
+}
+
+// defaultPetMotion 返回默认动效参数。
+func defaultPetMotion() PetMotion {
+	return PetMotion{Bob: defaultPetMotionBob, Sway: defaultPetMotionSway}
+}
+
+// motionValue 取出清单里的动效参数并夹取到合法区间。
+func (m petManifest) motionValue() PetMotion {
+	out := defaultPetMotion()
+	if bob, ok := m.Motion["bob"]; ok && bob > 0 && bob <= maxPetMotionBob {
+		out.Bob = bob
+	}
+	if sway, ok := m.Motion["sway"]; ok && sway > 0 && sway <= maxPetMotionSway {
+		out.Sway = sway
+	}
+	return out
+}
+
+// petImageSlots 返回单图包里真正可用的槽位（按 idle → happy → blink 的固定顺序）。
+//
+// idle 缺失即返回 false：一个没有主图的单图包不成立，宁可跳过也不要让界面出现
+// 一个"选得中、画不出"的形象。其余槽位缺失只是少了对应表现，不影响包可用。
+func petImageSlots(dir string, manifest petManifest) ([]string, bool) {
+	candidates := []string{PetSlotIdle, PetSlotHappy, PetSlotBlink}
+	slots := make([]string, 0, len(candidates))
+	for _, slot := range candidates {
+		path, ok := resolvePetImage(dir, manifest, slot)
+		if !ok {
+			continue
+		}
+		if _, statErr := os.Stat(path); statErr != nil {
+			continue
+		}
+		slots = append(slots, slot)
+	}
+	if len(slots) == 0 || slots[0] != PetSlotIdle {
+		return nil, false
+	}
+	return slots, true
+}
+
+// resolvePetImage 把某个槽位的相对路径解析成绝对路径（越界/缺声明返回 false）。
+//
+// 与 resolveInside 的关系：本函数只负责"从清单里取哪个键"，路径安全全部交给
+// resolveInside（pet.json 是用户可写字段，一句 ../ 就能读任意文件）。
+func resolvePetImage(dir string, manifest petManifest, slot string) (string, bool) {
+	for key, rel := range manifest.Images {
+		if !strings.EqualFold(strings.TrimSpace(key), slot) {
+			continue
+		}
+		return resolveInside(dir, rel)
+	}
+	return "", false
 }
 
 // ---------------------------------------------------------------------------
 // 读取精灵图
 // ---------------------------------------------------------------------------
 
-// GetPetSprite 返回可直接放进 <img>/canvas 的精灵图 data URI
-// （形如 "data:image/webp;base64,<...>"）。
+// GetPetSprite 返回图集形态的精灵图 data URI。
 //
-// 为什么要返回 data URI 而不是文件路径：渲染层没有读取本地文件的能力
-// （前端护栏禁止渲染层碰 node/文件系统），而 wails 的 asset server 只服务
-// 打包进二进制的 frontend/dist。把图集编成 data URI 是最短的一条路。
+// 保留这个入口是为了让既有调用方（宠物窗口、设置页缩略图）不改名；
+// 实现委托给 GetPetImage，规则只有一处（铁律 1）。
 func (s *Service) GetPetSprite(appName, packID string) (string, error) {
+	return s.GetPetImage(appName, packID, "")
+}
+
+// GetPetImage 返回指定素材包某个槽位的图片 data URI。
+//
+// slot 只对 image 形态有意义（idle/happy/blink）；空串表示"主图"。
+// 对 sprite 形态，任何 slot 都返回那张图集——前端在 sprite 模式下走 canvas 裁剪，
+// 本来就不该按槽位取图。
+func (s *Service) GetPetImage(appName, packID, slot string) (string, error) {
 	id := sanitizePetID(packID)
 	if id == "" {
 		return "", apperr.Validation("宠物包 ID 非法")
 	}
-	if id == config.DefaultPetPackID {
-		return "", apperr.Validation("内置宠物为程序化绘制，没有精灵图")
+	if isBuiltinPackID(id) {
+		// 两个内置包都没有"素材图"这条路：3D 猫走 GLB 静态资产（不走本方法的 base64 通道），
+		// 小满是前端程序化绘制。要在这里挡住，否则调用方会收到一条难懂的"找不到宠物包"。
+		return "", apperr.Validation("内置宠物没有素材图（3D 猫用 GLB 渲染，小满为程序化绘制）")
 	}
 
 	roots, err := s.petRoots(appName)
@@ -275,17 +546,47 @@ func (s *Service) GetPetSprite(appName, packID string) (string, error) {
 		if !isInside(dir, roots[i].dir) {
 			continue
 		}
-		sheet, ok := petSheetPath(dir)
+		path, ok := petArtworkPath(dir, slot)
 		if !ok {
 			continue
 		}
-		dataURI, readErr := readSpriteDataURI(sheet)
+		dataURI, readErr := readSpriteDataURI(path)
 		if readErr != nil {
 			return "", readErr
 		}
 		return dataURI, nil
 	}
-	return "", apperr.NotFound("找不到宠物包：" + id + "（或它没有可用的精灵图）")
+	return "", apperr.NotFound("找不到宠物包：" + id + "（或它没有可用的图片）")
+}
+
+// petArtworkPath 返回某个宠物包目录里指定槽位的图片绝对路径。
+//
+// 单图包按 slot 取（缺失的槽位回落到 idle——庆祝图没做时仍要能画出来）；
+// 图集包忽略 slot，返回图集本身。
+func petArtworkPath(dir, slot string) (string, bool) {
+	data, err := os.ReadFile(filepath.Join(dir, petManifestFile))
+	if err != nil {
+		return "", false
+	}
+	manifest, ok := parsePetManifest(data)
+	if !ok {
+		return "", false
+	}
+	if normalizePetKind(manifest.Kind) != PetKindImage {
+		return petSheetPath(dir)
+	}
+
+	wanted := strings.ToLower(strings.TrimSpace(slot))
+	if wanted == "" {
+		wanted = PetSlotIdle
+	}
+	if path, found := resolvePetImage(dir, manifest, wanted); found {
+		if info, statErr := os.Stat(path); statErr == nil && !info.IsDir() && info.Size() > 0 {
+			return path, true
+		}
+	}
+	// 回落到主图：单图包的 happy/blink 都是可选增强，缺了不该让整只宠物画不出来。
+	return resolvePetImage(dir, manifest, PetSlotIdle)
 }
 
 // petSheetPath 返回某个宠物包目录里精灵图的绝对路径；没有可用精灵图时返回 false。
@@ -463,7 +764,7 @@ func (s *Service) ImportPetPack(appName, sourcePath string) (PetPack, error) {
 	if id == "" {
 		return PetPack{}, apperr.Validation("宠物包 ID 非法（只允许字母、数字、点、横线、下划线）")
 	}
-	if id == config.DefaultPetPackID {
+	if isBuiltinPackID(id) {
 		// 内置 ID 是保留字：导入的包若与它同名，改动配置时无法区分两者。
 		id += "-imported"
 	}
@@ -516,6 +817,172 @@ func (s *Service) ImportPetPack(appName, sourcePath string) (PetPack, error) {
 		SpritePath:  sheetName,
 		HasSprite:   true,
 	}, nil
+}
+
+// ImportPetImage 用一张用户提供的图片新建一个「单图」宠物包。
+//
+// 与 ImportPetPack 的区别：那一支收的是**磁盘上的文件路径**（用户选了一个现成的包），
+// 这一支收的是**data URI**——因为图片常常是前端刚裁好/去过背景的产物，
+// 磁盘上并不存在对应的原文件；让前端先落一个临时文件再传路径，
+// 只会多出一条"临时文件谁来清理"的账。
+//
+// 落盘布局见 design.md 的 D2：pets/<id>/pet.json + idle.<ext>。
+func (s *Service) ImportPetImage(appName, dataURI, displayName string) (PetPack, error) {
+	mime, data, err := parseImageDataURI(dataURI)
+	if err != nil {
+		return PetPack{}, err
+	}
+
+	name := strings.TrimSpace(displayName)
+	if name == "" {
+		name = "我的宠物"
+	}
+	id := sanitizePetID(name)
+	if id == "" {
+		// 纯中文名会被归一成空串（sanitizePetID 只留 ASCII）：ID 需要一个稳定兜底，
+		// 显示名仍然用用户输入的那个。
+		id = "my-pet"
+	}
+	if isBuiltinPackID(id) {
+		// 内置 ID 是保留字：同名的单图包会让 SetPetSettings 无法区分两者。
+		id += "-imported"
+	}
+
+	dataDir, err := appdir.Dir(appName)
+	if err != nil {
+		return PetPack{}, apperr.Wrap(err)
+	}
+	packsDir := filepath.Join(dataDir, petPacksDirName)
+	if mkErr := os.MkdirAll(packsDir, 0o755); mkErr != nil {
+		return PetPack{}, apperr.Wrap(fmt.Errorf("创建宠物目录失败: %w", mkErr))
+	}
+
+	// 目录唯一化：重名直接覆盖会让用户「传了新图却还是老样子」，
+	// 且旧图被无提示地毁掉——宁可多出一个包，也不要静默替换。
+	targetDir, finalID := uniquePetDir(packsDir, id)
+	if targetDir == "" {
+		return PetPack{}, apperr.Validation("同名宠物包过多，请换一个名字")
+	}
+
+	fileName := PetSlotIdle + imageExt(mime)
+	targetPath := filepath.Join(targetDir, fileName)
+	if !isInside(targetPath, packsDir) {
+		return PetPack{}, apperr.Validation("宠物包 ID 非法：" + finalID)
+	}
+	if writeErr := os.WriteFile(targetPath, data, 0o644); writeErr != nil {
+		// 半截文件（目录建了、图没写成）会让这个包在下次列出时"有清单无图"，
+		// 故失败时把目录一起清掉。
+		_ = os.RemoveAll(targetDir)
+		return PetPack{}, apperr.Wrap(fmt.Errorf("写入宠物图片失败: %w", writeErr))
+	}
+
+	imported := petManifest{
+		ID:          finalID,
+		DisplayName: name,
+		Kind:        PetKindImage,
+		Images:      map[string]string{PetSlotIdle: fileName},
+	}
+	if manifestErr := writePetManifest(filepath.Join(targetDir, petManifestFile), imported); manifestErr != nil {
+		_ = os.RemoveAll(targetDir)
+		return PetPack{}, manifestErr
+	}
+
+	slog.Info("宠物形象已创建", "id", finalID, "name", name, "format", mime)
+	return PetPack{
+		ID:        finalID,
+		Name:      name,
+		Source:    PetSourceImported,
+		Kind:      PetKindImage,
+		HasSprite: false,
+		Slots:     []string{PetSlotIdle},
+		Motion:    defaultPetMotion(),
+	}, nil
+}
+
+// uniquePetDir 在 packsDir 下为 id 找一个尚不存在的目录，返回目录绝对路径与最终 ID。
+//
+// 编号上限存在的意义只是别让一个异常输入把死循环挂在绑定方法里。
+func uniquePetDir(packsDir, id string) (string, string) {
+	const maxAttempts = 50
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		candidate := id
+		if attempt > 1 {
+			candidate = fmt.Sprintf("%s-%d", id, attempt)
+		}
+		dir := filepath.Join(packsDir, candidate)
+		if !isInside(dir, packsDir) {
+			return "", ""
+		}
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+				return "", ""
+			}
+			return dir, candidate
+		}
+	}
+	return "", ""
+}
+
+// parseImageDataURI 拆解 data URI，返回 MIME 与解码后的字节。
+//
+// 只认 base64 编码的 image/*：本应用从不产生其它形式，
+// 放宽只会让"传了一串莫名其妙的东西"变成更难查的落盘失败。
+func parseImageDataURI(raw string) (string, []byte, error) {
+	text := strings.TrimSpace(raw)
+	const prefix = "data:"
+	if !strings.HasPrefix(text, prefix) {
+		return "", nil, apperr.Validation("图片数据格式不正确（需要 data URI）")
+	}
+	comma := strings.IndexByte(text, ',')
+	if comma < 0 {
+		return "", nil, apperr.Validation("图片数据格式不正确（缺少分隔符）")
+	}
+	meta := text[len(prefix):comma]
+	base64Idx := strings.LastIndexByte(meta, ';')
+	if base64Idx <= 0 || !strings.EqualFold(strings.TrimSpace(meta[base64Idx+1:]), "base64") {
+		return "", nil, apperr.Validation("图片数据必须是 base64 编码")
+	}
+	mime := strings.ToLower(strings.TrimSpace(meta[:base64Idx]))
+	if !strings.HasPrefix(mime, "image/") {
+		return "", nil, apperr.Validation("只支持图片数据")
+	}
+
+	payload := strings.TrimSpace(text[comma+1:])
+	data, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return "", nil, apperr.Validation("图片数据不是合法的 base64")
+	}
+	if len(data) == 0 {
+		return "", nil, apperr.Validation("图片是空文件")
+	}
+	if len(data) > maxPetSpriteBytes {
+		return "", nil, apperr.Validation(fmt.Sprintf("图片过大（上限 %dMB）", maxPetSpriteBytes>>20))
+	}
+	if !looksLikeImage(data) {
+		return "", nil, apperr.Validation("图片内容不是 PNG/JPEG")
+	}
+	return mime, data, nil
+}
+
+// imageExt 按 MIME 给出落盘扩展名（MIME 决定解码方式，扩展名必须与内容一致）。
+func imageExt(mime string) string {
+	switch strings.ToLower(mime) {
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	default:
+		return ".png"
+	}
+}
+
+// looksLikeImage 按文件头判断内容是不是真的图片。
+//
+// 只做魔数校验，不解码：目的是挡住"扩展名说是 PNG、内容其实是任意字节"的输入，
+// 那种文件落盘后会让前端解码失败并静默退回内置形象——查起来非常费劲。
+func looksLikeImage(data []byte) bool {
+	if len(data) >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G' {
+		return true
+	}
+	return len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF
 }
 
 // resolveImportManifest 依据用户选中的文件类型得出待导入包的清单。
@@ -642,6 +1109,9 @@ func parsePetManifest(data []byte) (petManifest, bool) {
 		ID:              firstString(fields, "id", "petid", "pet_id"),
 		DisplayName:     firstString(fields, "displayname", "display_name", "name", "title"),
 		Description:     firstString(fields, "description", "desc", "summary"),
+		Kind:            firstString(fields, "kind", "type", "form"),
+		Images:          firstStringMap(fields["images"]),
+		Motion:          firstFloatMap(fields["motion"]),
 		SpritesheetPath: firstString(fields, "spritesheetpath", "spritesheet_path", "sprite", "sheet", "sheetpath"),
 	}
 	// 版本号单独赋值：它在不同包里可能是数字 1，也可能是字符串 "1"，
@@ -669,6 +1139,52 @@ func firstString(fields map[string]any, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+// firstStringMap 把一个嵌套对象解析成 字符串→字符串 映射（键统一小写）。
+//
+// 非法条目（值为数字/数组/对象）直接跳过：清单是用户可写文件，
+// 一个写错的槽位不该让整张清单作废——其余槽位仍然可用。
+func firstStringMap(raw any) map[string]string {
+	obj, ok := raw.(map[string]any)
+	if !ok || len(obj) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(obj))
+	for key, value := range obj {
+		if text, isText := value.(string); isText && strings.TrimSpace(text) != "" {
+			out[strings.ToLower(strings.TrimSpace(key))] = strings.TrimSpace(text)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// firstFloatMap 把一个嵌套对象解析成 字符串→浮点 映射（键统一小写）。
+//
+// 兼容数字与字符串两种写法（手写的清单常常给 "0.02"），无法解析的条目跳过。
+func firstFloatMap(raw any) map[string]float64 {
+	obj, ok := raw.(map[string]any)
+	if !ok || len(obj) == 0 {
+		return nil
+	}
+	out := make(map[string]float64, len(obj))
+	for key, value := range obj {
+		switch v := value.(type) {
+		case float64:
+			out[strings.ToLower(strings.TrimSpace(key))] = v
+		case string:
+			if parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+				out[strings.ToLower(strings.TrimSpace(key))] = parsed
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // toInt 把宽松取值转成整数（无法解析时返回 0）。

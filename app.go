@@ -1731,12 +1731,37 @@ func (a *App) ListPetPacks() ([]service.PetPack, error) {
 }
 
 // GetPetSprite 返回指定宠物包精灵图的 data URI（内置包没有精灵图，会返回错误）。
+//
+// 图集形态专用；单图形态请用 GetPetImage（slot 取 idle/happy/blink）。
+// 两个入口最终走同一段查找逻辑（service.GetPetImage），不存在第二条取图路径。
 func (a *App) GetPetSprite(packID string) (string, error) {
 	sprite, err := a.svc.GetPetSprite(appName, packID)
 	if err != nil {
 		return "", apperr.Wrap(err)
 	}
 	return sprite, nil
+}
+
+// GetPetPack 返回单个宠物包的形态与动效参数（找不到返回 nil）。
+//
+// 前端据此决定按图集画还是按单图画；不是配置项，是磁盘上的清单说了算。
+func (a *App) GetPetPack(packID string) (*service.PetPack, error) {
+	pack, err := a.svc.GetPetPack(appName, packID)
+	if err != nil {
+		return nil, apperr.Wrap(err)
+	}
+	return pack, nil
+}
+
+// GetPetImage 返回指定宠物包某个槽位的图片 data URI。
+//
+// slot 只对单图形态有意义（idle/happy/blink，空串等价 idle）；图集形态忽略它。
+func (a *App) GetPetImage(packID, slot string) (string, error) {
+	image, err := a.svc.GetPetImage(appName, packID, slot)
+	if err != nil {
+		return "", apperr.Wrap(err)
+	}
+	return image, nil
 }
 
 // ImportPetPack 让用户选一个宠物包文件（pet.json 或精灵图），复制进应用数据目录。
@@ -1754,6 +1779,31 @@ func (a *App) ImportPetPack() (*service.PetPack, error) {
 	pack, importErr := a.svc.ImportPetPack(appName, path)
 	if importErr != nil {
 		return nil, apperr.Wrap(importErr)
+	}
+	return &pack, nil
+}
+
+// PreparePetImage 归一化一张用户图片：缩到长边上限，并尝试去掉纯色背景。
+//
+// 【为什么归一化在 Go 侧】同一处理有两个入口——设置页上传（拿到 data URI）与
+// 把图片拖到宠物身上（只有磁盘路径）。写在 canvas 里会让拖放那条路重写一遍，
+// 两处迟早给出不同结果。故像素处理只此一处，前端只负责展示与确认。
+func (a *App) PreparePetImage(dataURI string) (service.PetImagePreview, error) {
+	preview, err := a.svc.PreparePetImage(dataURI)
+	if err != nil {
+		return service.PetImagePreview{}, apperr.Wrap(err)
+	}
+	return preview, nil
+}
+
+// ImportPetImage 用一张图片新建「单图」宠物形象，并返回导入后的包。
+//
+// 参数是 data URI（不是文件路径）：图片可能是前端裁过、去过背景的产物，
+// 磁盘上没有对应原文件。前端负责把图缩到长边 ≤1024，后端只管校验与落盘。
+func (a *App) ImportPetImage(dataURI, displayName string) (*service.PetPack, error) {
+	pack, err := a.svc.ImportPetImage(appName, dataURI, displayName)
+	if err != nil {
+		return nil, apperr.Wrap(err)
 	}
 	return &pack, nil
 }

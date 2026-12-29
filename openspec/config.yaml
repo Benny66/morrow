@@ -18,3 +18,12 @@ schema: spec-driven
 #       - Always include a "Non-goals" section
 #     tasks:
 #       - Break tasks into chunks of max 2 hours
+
+context: |
+  Morrow：健康提醒桌面应用（Wails v3 桌面端，Go 后端 + Vue 3 前端）。
+  - 语言与框架：Go 1.26 + Wails v3.0.0（根目录 main.go/app.go，业务分层 internal/）；Vue 3.5 + TypeScript + Vite + Pinia + Vue Router + Element Plus（frontend/src）。
+  - 构建命令：`make build`（构建 build/bin/Morrow.app）；前端 `cd frontend && npm run build`；Go↔TS 绑定 `wails3 generate bindings -clean=true -ts -i`（产物 frontend/bindings 不入库）。
+  - 测试命令：`make test`（go test ./...，含 internal/guard 架构护栏）；静态检查 `make lint`（gofmt + 护栏 + go vet + eslint + vue-tsc）；冒烟 `make smoke`。
+  - 项目铁律：单一真相（常量镜像由 parity 护栏校验）；wails 绑定方法只写在 app.go；改生成产物无效；注释用中文。
+  - 宠物模块：internal/service/pet.go（PetPack/PetKind/PetSlot 与 image 形态多槽位）、frontend/src/lib/pet.ts（PetKind/PetSlot/PetAnim 镜像与动效常量）、frontend/src/views/Pet.vue（渲染与动画状态机）。宠物素材落盘于用户数据目录 pets/<id>/pet.json + 图片（用户数据目录：~/Library/Application Support/Morrow/pets/）。
+  - 外部工具：Blender 5.3.1 + BlenderMCP（localhost:9876），客户端脚本 ~/.workbuddy/skills/blender-operation/scripts/blender_client.py；动作参考图：~/Downloads/生成猫的不同动作图片 (1..10).png。

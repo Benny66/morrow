@@ -160,6 +160,26 @@ else
   "$(wails3_cli)" "$WAILS_SUBCMD" "$@" VERSION="$VERSION" COMMIT="$COMMIT" EXTRA_TAGS="${EXTRA_TAGS:-}"
 fi
 
+# ---- macOS 全局光标邻近感知辅助程序 ----
+# 宠物窗口太小，光标从猫旁边经过时窗内 mousemove 收不到（见 pet_cursor.go 与
+# tools/mousepos/main.swift）。编译成独立二进制放进 .app 的 MacOS 目录，随主程序一起
+# 签名；不引任何第三方库、不需要 cgo 或辅助功能权限。缺失时静默降级为窗内跟随。
+if [ "$TARGET_GOOS" = "darwin" ] && command -v swiftc >/dev/null 2>&1; then
+  HELPER_SRC="$ROOT/tools/mousepos/main.swift"
+  if [ -f "$HELPER_SRC" ]; then
+    APP_MACOS="build/bin/${APP_NAME}.app/Contents/MacOS"
+    if [ -d "$APP_MACOS" ]; then
+      HELPER_DST="${APP_MACOS}/pet-mousepos"
+      swiftc -O "$HELPER_SRC" -o "$HELPER_DST"
+      codesign --force --deep --sign - "build/bin/${APP_NAME}.app"
+      echo "  ✓ 全局光标采样器已编译并签名：${HELPER_DST}"
+    else
+      swiftc -O "$HELPER_SRC" -o "build/bin/pet-mousepos"
+      echo "  ✓ 全局光标采样器已编译：build/bin/pet-mousepos"
+    fi
+  fi
+fi
+
 # ---- 回读校验 ----
 # 只断言「config.yml 被读到、且真的进了产物」，这是本脚本存在的全部意义。
 # 不做这一步，版本没生效只会在用户看「显示简介」时才发现（本仓曾长期如此）。

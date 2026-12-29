@@ -257,6 +257,8 @@ func main() {
 	if petWin != nil {
 		px, py := petRestorePosition(wailsApp, cfg)
 		petWin.SetPosition(px, py)
+		// 拖放换装的接线（窗口级能力，必须挂在这个具体窗口上）。
+		appSvc.attachPetDropWatcher(petWin)
 	}
 
 	// ---- 第 2c 段：建全屏强提醒窗口（透明覆盖层，启动即隐藏）----
@@ -400,6 +402,10 @@ func main() {
 	// 注入应用实例：App 的绑定方法与 ServiceStartup 都需要它（见 app.go 的 attach）。
 	// 必须在 Run 之前——Run 会立刻触发 ServiceStartup，那时 a.app 得已经就位。
 	appSvc.attach(wailsApp)
+
+	// 全局光标邻近感知：必须放在 attach 之后——startPetCursorWatcher 要读 a.app
+	// 来注册 OnShutdown 与发射事件，放在建窗处 a.app 还是 nil，会静默返回（见 pet_cursor.go）。
+	appSvc.startPetCursorWatcher()
 
 	// ServiceShutdown（app.go）在这个函数返回前被框架调用，负责回收资源。
 	if err := wailsApp.Run(); err != nil {

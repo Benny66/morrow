@@ -1842,3 +1842,88 @@ func TestUpdateCheckerWired(t *testing.T) {
 		}
 	}
 }
+
+// ---------------------------------------------------------------------------
+// 护栏：拖放换装的三段接线
+//
+// 这条链路的每一段漏掉都【没有任何症状】：
+//   - 窗口不开 EnableFileDrop：WebKit 按默认行为处理拖入，页面收不到 dragover/drop；
+//   - main.go 不挂 watcher：回调永远不触发；
+//   - 事件名写错：watcher 挂上了，但收不到任何文件。
+// 三者都表现为"拖进去没反应"，且日志里连一条错误都没有——正是必须护栏的那类失效。
+// ---------------------------------------------------------------------------
+
+func TestPetFileDropIsWired(t *testing.T) {
+	root := projectRoot()
+
+	windowOptions := readGuardSource(t, filepath.Join(root, "pet_window.go"))
+	if !regexp.MustCompile(`EnableFileDrop:\s*true`).MatchString(windowOptions) {
+		t.Error("pet_window.go 的窗口选项没有 EnableFileDrop: true——文件拖放能力未开启，宠物窗口收不到任何拖入事件")
+	}
+
+	mainSource := readGuardSource(t, filepath.Join(root, "main.go"))
+	if !regexp.MustCompile(`attachPetDropWatcher\s*\(`).MatchString(mainSource) {
+		t.Error("main.go 没有调用 attachPetDropWatcher——拖放回调不会挂到宠物窗口上，拖入永远没反应")
+	}
+
+	dropSource := readGuardSource(t, filepath.Join(root, "pet_drop.go"))
+	if !regexp.MustCompile(`events\.Common\.WindowFilesDropped`).MatchString(dropSource) {
+		t.Error("pet_drop.go 没有监听 events.Common.WindowFilesDropped——事件名对不上，回调不会被调用")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 护栏：全局光标邻近感知的四段接线
+//
+// 采样器没编进 .app、main.go 没启 watcher、事件名漂移、前端没订阅——
+// 任一段断了都只表现为「光标从猫旁边经过，猫没反应」，不报错不崩溃。
+// ---------------------------------------------------------------------------
+
+func TestPetCursorProximityIsWired(t *testing.T) {
+	root := projectRoot()
+
+	build := readGuardSource(t, filepath.Join(root, "scripts/build.sh"))
+	if !strings.Contains(build, "tools/mousepos/main.swift") || !strings.Contains(build, "pet-mousepos") {
+		t.Error("scripts/build.sh 没有编译 tools/mousepos/main.swift 到 pet-mousepos——全局光标采样器不会随产物发布")
+	}
+
+	mainSource := readGuardSource(t, filepath.Join(root, "main.go"))
+	attachAt := strings.Index(mainSource, "appSvc.attach(wailsApp)")
+	startAt := strings.Index(mainSource, "startPetCursorWatcher()")
+	if startAt < 0 {
+		t.Error("main.go 没有调用 startPetCursorWatcher——光标采样器不会被启动")
+	} else if attachAt < 0 || startAt < attachAt {
+		t.Error("main.go 在 appSvc.attach(wailsApp) 之前调用了 startPetCursorWatcher——a.app 尚为 nil，会静默返回")
+	}
+
+	cursorSource := readGuardSource(t, filepath.Join(root, "pet_cursor.go"))
+	if !strings.Contains(cursorSource, "event.ActionCursor") {
+		t.Error("pet_cursor.go 没有发射 event.ActionCursor——前端收不到 pet:cursor")
+	}
+	if !strings.Contains(cursorSource, "petCursorHelperName") {
+		t.Error("pet_cursor.go 没有按 petCursorHelperName 定位辅助程序")
+	}
+
+	swiftSource := readGuardSource(t, filepath.Join(root, "tools/mousepos/main.swift"))
+	if !strings.Contains(swiftSource, "CGEvent(source: nil)") {
+		t.Error("tools/mousepos/main.swift 不再用 CGEvent(source: nil) 采样——请确认新的采样方式不需要辅助功能权限")
+	}
+
+	petVue := readGuardSource(t, filepath.Join(root, "frontend/src/views/Pet.vue"))
+	if !regexp.MustCompile(`useEvent<PetCursorPayload>\(PetEvent\.Cursor`).MatchString(petVue) {
+		t.Error("Pet.vue 没有订阅 PetEvent.Cursor——全局光标事件没人消费")
+	}
+	if !strings.Contains(petVue, "syncModelHover()") {
+		t.Error("Pet.vue 没有把窗内悬停与窗外邻近合成 syncModelHover——两路信号会互相覆盖")
+	}
+}
+
+// readGuardSource 读源码文本；文件不存在即 Fatal（护栏要能感知自己瞎了）。
+func readGuardSource(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("护栏读不到 %s: %v——文件被改名/移动，请同步更新护栏路径", path, err)
+	}
+	return string(data)
+}

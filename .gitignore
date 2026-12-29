@@ -50,3 +50,14 @@ Thumbs.db
 
 # ---- 本地工作目录 ----
 .workbuddy/
+
+# ---- 3D 宠物资产工作文件 ----
+# Blender 中间文件与缓存可由 tools/blender/petcat/ 脚本重建（design Q4：不入库）
+tools/blender/petcat/__pycache__/
+__pycache__/
+*.pyc
+tools/blender/petcat/*.blend
+# 本地参考模型（miora 源文件，不入库）
+docs/DCAKcFcProR4hXKSwmVU9PfSDeHnmyohORKz.glb
+# e2e 运行产物
+build/e2e-pet/

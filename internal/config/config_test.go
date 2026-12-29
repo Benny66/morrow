@@ -386,3 +386,45 @@ func TestUpdateCheckConfig(t *testing.T) {
 		t.Fatalf("忽略版本 = %q，期望 1.2.3", got)
 	}
 }
+
+// TestPetPackIDConstants 两个内置宠物包 ID MUST 各就其位且互不相同。
+//
+// 【为什么值得一条单测】这两个常量是"默认选中谁"与"哪个是老的小满"的唯一真相：
+// 若它们撞在一起，内置 3D 猫与小满会共用一个 ID，ListPetPacks 的下拉框里出现两项同名，
+// SetPetSettings 也无法区分用户到底选了哪只——而症状只是"选完又变了"，极难自查。
+func TestPetPackIDConstants(t *testing.T) {
+	if DefaultPetPackID != "builtin-cat" {
+		t.Errorf("DefaultPetPackID = %q，期望 builtin-cat（全新安装的默认是 3D 猫）", DefaultPetPackID)
+	}
+	if SproutPetPackID != "builtin" {
+		t.Errorf("SproutPetPackID = %q，期望 builtin（小满沿用老 ID，不做配置迁移）", SproutPetPackID)
+	}
+	if DefaultPetPackID == SproutPetPackID {
+		t.Fatalf("两个内置包 ID 相同（%q）——下拉框会出现两项同名且无法区分", DefaultPetPackID)
+	}
+}
+
+// TestPetPackIDDefaults 未选过宠物包时默认落在 3D 猫，老配置的 builtin 仍然可用。
+func TestPetPackIDDefaults(t *testing.T) {
+	isolateHome(t)
+	cfg, err := Load("Morrow")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.LoadPetSettings().PetPackID; got != DefaultPetPackID {
+		t.Errorf("默认宠物包 = %q，期望 %q", got, DefaultPetPackID)
+	}
+
+	// 老配置里写的是 builtin（当时默认就是小满）：必须原样读回，不能被改写。
+	cfg.PetPackID = SproutPetPackID
+	if err := cfg.SavePetSettings(PetSettings{PetScale: DefaultPetScale, PetPackID: SproutPetPackID}); err != nil {
+		t.Fatalf("SavePetSettings: %v", err)
+	}
+	reloaded, err := Load("Morrow")
+	if err != nil {
+		t.Fatalf("重新 Load: %v", err)
+	}
+	if got := reloaded.LoadPetSettings().PetPackID; got != SproutPetPackID {
+		t.Errorf("重新加载后宠物包 = %q，期望 %q（老配置不得被迁移）", got, SproutPetPackID)
+	}
+}

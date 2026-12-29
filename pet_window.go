@@ -88,11 +88,16 @@ func petWindowOptions(cfg *config.Config) application.WebviewWindowOptions {
 		Height: height,
 		// hash 路由：与主窗共用同一份前端产物，路由的 meta.bare 让 App.vue
 		// 跳过 AppShell（否则宠物窗口里会出现侧栏 + 标题栏）。
-		URL:              "/#/pet",
-		Frameless:        true,
-		AlwaysOnTop:      true,
-		DisableResize:    true,
-		Hidden:           !cfg.PetVisible,
+		URL:           "/#/pet",
+		Frameless:     true,
+		AlwaysOnTop:   true,
+		DisableResize: true,
+		Hidden:        !cfg.PetVisible,
+		// 接收文件拖放：把一张图拖到宠物身上直接换装（见 pet_drop.go）。
+		// 【只有这个窗口开】主窗拖入图片没有任何含义，开了反而会吞掉浏览器的默认行为。
+		// 不开这个开关时，WebKit 会按默认行为处理拖入（打开文件/忽略），
+		// 页面上的 dragover 根本收不到——这不是"实现没写好"，是能力没打开。
+		EnableFileDrop:   true,
 		BackgroundType:   application.BackgroundTypeTransparent,
 		BackgroundColour: application.RGBA{},
 		// 宠物始终排除出屏幕捕获：共享屏幕/录屏时看不到它，用户自己仍能看到。

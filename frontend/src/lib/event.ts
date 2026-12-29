@@ -67,6 +67,10 @@ export const EventAction = {
   Changed: 'changed',
   /** 桌面宠物贴边收起 / 展开（domain 为 pet）。 */
   Dock: 'dock',
+  /** 宠物形象被换掉（domain 为 pet）：前端立即重载素材，不等下一次轮询。 */
+  Appearance: 'appearance',
+  /** 全局光标靠近 / 离开宠物（domain 为 pet）：窗外经过时也让猫转头竖耳。 */
+  Cursor: 'cursor',
   /** 菜单栏「查看待处理」入口触发（domain 为 app，US-16）。 */
   ShowPending: 'show_pending',
 } as const

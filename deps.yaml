@@ -50,3 +50,7 @@ frontend:
     version: 3.0.0
     reason: Wails v3 的前端运行时（事件订阅 Events.On/Emit、日志、窗口控制）。取代 v2 由 wails 生成到 frontend/wailsjs/runtime 的运行时；它是 v3 绑定产物（frontend/bindings/**）的编译期依赖，故必须显式声明。稳定版起 npm 包版本恒等于 Wails 版本，仍与 Go 侧 wails/v3 保持一致。
 
+  - package: three
+    version: ^0.188.0
+    reason: WebGL 实时渲染 3D 宠物 + GLB 动画播放（AnimationMixer 播 10 个 clip、需透明背景与低功耗上下文）。GLTFLoader 随包自带（three/examples/jsm/loaders/GLTFLoader.js），无额外 loader 依赖；也不引 Draco/KTX2——资产无贴图无 skin、目标 ≤1.5MB，解码器是负收益。
+

@@ -19,6 +19,7 @@ import {
   GetMCPToken,
   GetPauseSettings,
   GetPauseState,
+  GetPetImage,
   GetPetSettings,
   GetPresentationShortcut,
   GetReminderSettings,
@@ -26,11 +27,13 @@ import {
   GetToggleWindowShortcut,
   GetUpdateState,
   ImportDatabase,
+  ImportPetImage,
   ImportPetPack,
   ListPetPacks,
   OpenDataDir,
   OpenPrivacySettings,
   OpenUpdatePage,
+  PreparePetImage,
   RequestCalendarAccess,
   RequestNotificationPermission,
   RequestFocusAccess,
@@ -54,6 +57,7 @@ import {
 } from '../../bindings/morrow/app.js'
 import { Tone as SitToneEnum } from '../../bindings/morrow/internal/sit/models.js'
 import { sitProfileStatusLabel } from '../lib/sit'
+import { PET_COLS, PET_ROWS, PetCutState, PetKind } from '../lib/pet'
 import { invoke, type AppError } from '../lib/invoke'
 import { logError, logInfo, logWarn } from '../lib/log'
 
@@ -137,6 +141,37 @@ const petScale = ref(1)
 const petPackID = ref('builtin')
 const petHint = ref('')
 const petImporting = ref(false)
+
+/**
+ * 形象缩略图（packID → data URI）。
+ *
+ * 内置形象没有素材文件，不进这张表（小满在模板里单独画一个小水滴，
+ * 3D 猫走 pack.model_thumb_path 的静态 PNG，见 petModelThumbSrc）。
+ * 缩略图与宠物窗口走同一个绑定（GetPetImage），不存在第二条取图通道。
+ */
+const petThumbs = ref<Record<string, string>>({})
+
+// ---- 「用自己的图片」上传 ----
+/** 隐藏的文件选择框（点卡片时代为触发）。 */
+const petFileInput = ref<HTMLInputElement | null>(null)
+/** 预览确认弹窗是否打开。 */
+const petUploadOpen = ref(false)
+/** 上传/落盘是否在途（防重复提交）。 */
+const petUploadBusy = ref(false)
+/** 用户给新形象起的名字（默认取文件名）。 */
+const petUploadName = ref('')
+/** 缩放后的原图 data URI（已裁到长边 ≤1024，避免 base64 过 IPC 卡死窗口）。 */
+const petUploadSource = ref('')
+/** 去白底后的图；空串表示没去背或去背不适用。 */
+const petUploadCut = ref('')
+/** 是否尝试自动去白底（默认开：绝大多数用户给的是白底/纯色底照片）。 */
+const petRemoveBackground = ref(true)
+/** 预览区当前显示哪一张：true = 去背后，false = 原图。 */
+const petPreviewCut = ref(true)
+/** 上传流程的提示/错误文案。 */
+const petUploadError = ref('')
+/** 去背结果状态（取值见 lib/pet 的 PetCutState）。 */
+const petCutState = ref<string>('')
 
 // ---- 久坐感知 ----
 // 保留完整的 SitSettings 对象再改可写字段，避免把 profile_* 等未展示字段清零。
@@ -502,6 +537,7 @@ async function refreshPet() {
   }
   try {
     petPacks.value = (await invoke(() => ListPetPacks(), 'ListPetPacks')) ?? []
+    void refreshPetThumbs()
   } catch (e) {
     petPacks.value = []
     actionError.value = e as AppError
@@ -559,6 +595,229 @@ async function importPetPack() {
   } finally {
     petImporting.value = false
   }
+}
+
+// ---- 用自己的图片做一个形象 ----
+
+/**
+ * 上传图在【传输前】的缩放长边上限。
+ *
+ * 这一步只是为了压住 IPC 体积：手机原图 3000×4000 的 base64 有几十 MB，
+ * 会把窗口卡死。真正的归一化（尺寸 + 去背）在 Go 侧做一次（`PreparePetImage`），
+ * 拖放那条路没有前端参与也必须能走通——这里不是第二套规则。
+ */
+const PET_UPLOAD_MAX_EDGE = 1024
+
+/** 点击「用自己的图片」：转去触发隐藏的文件框。 */
+function openPetUpload(): void {
+  petUploadError.value = ''
+  petFileInput.value?.click()
+}
+
+/**
+ * 用户选完文件：前端只做"缩到能过 IPC"，随后交给 Go 归一化。
+ */
+async function onPetFileChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  // 清空 value：否则连续选同一个文件不会再触发 change。
+  input.value = ''
+  if (!file) return
+
+  petUploadError.value = ''
+  try {
+    const source = await preparePetImage(file)
+    petUploadSource.value = source
+    petUploadCut.value = ''
+    petUploadName.value = file.name.replace(/\.[^.]+$/, '').slice(0, 24)
+    petPreviewCut.value = false
+    petRemoveBackground.value = true
+    petUploadOpen.value = true
+    await applyBackgroundRemoval()
+  } catch (e) {
+    petUploadError.value = e instanceof Error ? e.message : '这张图读不出来，换一张试试'
+    logWarn('读取上传的宠物图片失败', { err: String(e) })
+  }
+}
+
+/** 把用户选的文件读成缩放后的 PNG data URI。 */
+async function preparePetImage(file: File): Promise<string> {
+  if (!/^image\/(png|jpeg)$/i.test(file.type)) {
+    throw new Error('只支持 PNG / JPEG（HEIC 请先转成 JPEG）')
+  }
+  // createImageBitmap 解码失败会 reject：这一步同时挡住了"扩展名对、内容坏"的文件。
+  const bitmap = await createImageBitmap(file)
+  const longest = Math.max(bitmap.width, bitmap.height)
+  const ratio = longest > PET_UPLOAD_MAX_EDGE ? PET_UPLOAD_MAX_EDGE / longest : 1
+  const width = Math.max(1, Math.round(bitmap.width * ratio))
+  const height = Math.max(1, Math.round(bitmap.height * ratio))
+
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    throw new Error('当前环境无法处理图片')
+  }
+  ctx.drawImage(bitmap, 0, 0, width, height)
+  bitmap.close()
+  return canvas.toDataURL('image/png')
+}
+
+/**
+ * 让 Go 侧做归一化（缩放 + 去纯色底），并按下发结果更新预览。
+ *
+ * 【为什么不在前端算】同一个处理有两个入口：设置页上传与"把图拖到宠物身上"。
+ * 后者只有磁盘路径、没有 canvas，写在 JS 里就得再写一遍 Go 实现；
+ * 两套泛洪迟早会给出不同的边缘，而这类差异不报错、只是"看起来怪"。
+ */
+async function applyBackgroundRemoval(): Promise<void> {
+  if (!petUploadSource.value) return
+  petUploadBusy.value = true
+  petUploadError.value = ''
+  try {
+    const preview = await invoke(
+      () => PreparePetImage(petUploadSource.value),
+      'PreparePetImage',
+    )
+    // 归一化后的原图同时替换本地那份：Go 已经缩到长边上限，落盘用它即可。
+    if (preview.original) {
+      petUploadSource.value = preview.original
+    }
+    petUploadCut.value = preview.cut ?? ''
+    petCutState.value = preview.state
+    petPreviewCut.value = Boolean(preview.cut)
+    if (preview.state === PetCutState.AlreadyTransparent) {
+      petUploadError.value = '这张图本来就有透明背景，不用再去底。'
+    } else if (preview.state === PetCutState.NotFlat) {
+      // 如实说，不假装成功：带背景的矩形图贴到桌面上就是一块"照片砖"。
+      petUploadError.value =
+        '这张图的背景不是纯色，自动去底帮不上忙。可以直接用原图，或换一张纯色背景 / 透明背景的图。'
+    }
+  } catch (e) {
+    petUploadError.value = e instanceof Error ? e.message : '图片处理失败，换一张试试'
+    logWarn('宠物图片归一化失败', { err: String(e) })
+  } finally {
+    petUploadBusy.value = false
+  }
+}
+
+/** 切换「去白底」开关：关掉就回到原图。 */
+function onPetCutToggle(value: string | number | boolean): void {
+  const enabled = Boolean(value)
+  if (!enabled) {
+    petPreviewCut.value = false
+    return
+  }
+  if (petUploadCut.value) {
+    petPreviewCut.value = true
+    return
+  }
+  void applyBackgroundRemoval()
+}
+
+/** 预览区当前显示的图。 */
+const petPreviewSrc = computed(() =>
+  petPreviewCut.value && petUploadCut.value ? petUploadCut.value : petUploadSource.value,
+)
+
+/** 确认使用这张图：落盘成新形象并立即切过去。 */
+async function confirmPetUpload(): Promise<void> {
+  const payload = petPreviewSrc.value
+  if (!payload) return
+  petUploadBusy.value = true
+  petUploadError.value = ''
+  try {
+    const pack = await invoke(
+      () => ImportPetImage(payload, petUploadName.value.trim() || '我的宠物'),
+      'ImportPetImage',
+    )
+    if (!pack) {
+      petUploadError.value = '创建失败，请重试'
+      return
+    }
+    await refreshPet()
+    petPackID.value = pack.id
+    await savePetSettings()
+    petUploadOpen.value = false
+    petHint.value = `已换成：${pack.name}`
+    logInfo('宠物形象已创建', { pack: pack.id, cut: petPreviewCut.value })
+  } catch (e) {
+    actionError.value = e as AppError
+  } finally {
+    petUploadBusy.value = false
+  }
+}
+
+/** 点卡片切换形象（和下拉框同一条保存路径）。 */
+async function choosePetPack(id: string): Promise<void> {
+  if (petPackID.value === id) return
+  petPackID.value = id
+  await savePetSettings()
+}
+
+/**
+ * 拉取每个形象的缩略图。
+ *
+ * 失败只留空（卡片显示占位）：缩略图取不到不该让整面墙消失。
+ * 图集形态取回的是整张 1536×1872 的图集，模板里用 background-position 只露第一帧。
+ */
+async function refreshPetThumbs(): Promise<void> {
+  const next: Record<string, string> = {}
+  for (const pack of petPacks.value) {
+    // 内置形象没有素材图（小满是 SVG，3D 猫是 GLB + 静态缩略图）：
+    // 对它们调 GetPetImage 必然报错，只会白刷两条错误日志。
+    if (pack.kind === PetKind.Builtin || pack.kind === PetKind.Model) continue
+    try {
+      next[pack.id] = await invoke(() => GetPetImage(pack.id, 'idle'), 'GetPetImage')
+    } catch (e) {
+      logWarn('读取宠物缩略图失败', { pack: pack.id, err: String(e) })
+    }
+  }
+  petThumbs.value = next
+}
+
+/** 缩略图卡片的背景样式（图集只露第一帧，单图按 contain 居中）。 */
+function petThumbStyle(pack: PetPack): Record<string, string> {
+  const uri = petThumbs.value[pack.id]
+  if (!uri) return {}
+  if (pack.kind === PetKind.Sprite) {
+    return {
+      backgroundImage: `url(${uri})`,
+      backgroundSize: `${PET_COLS * 100}% ${PET_ROWS * 100}%`,
+      backgroundPosition: '0 0',
+    }
+  }
+  return {
+    backgroundImage: `url(${uri})`,
+    backgroundSize: 'contain',
+    backgroundPosition: 'center bottom',
+    backgroundRepeat: 'no-repeat',
+  }
+}
+
+/**
+ * 3D 模型包的缩略图地址（静态 PNG，见 design.md D12）。
+ *
+ * 【为什么用 <img> 而不是 background，也不是 three 截帧】卡片墙一次渲染多张卡，
+ * 为每张卡建一个 WebGL 上下文既重，又要在这里再管一遍上下文生命周期；
+ * 缩略图是 Blender 离线渲好的透明底静帧，一个 <img> 就够。
+ * 路径由 Go 侧下发（pack.model_thumb_path），这里只按 baseURI 解析、不自己拼字符串；
+ * 没有路径或加载失败时返回空串，卡片退回占位（名称照旧显示）。
+ */
+const petModelThumbFailed = ref<Record<string, boolean>>({})
+
+function petModelThumbSrc(pack: PetPack): string {
+  const path = pack.model_thumb_path ?? ''
+  if (!path) return ''
+  if (petModelThumbFailed.value[pack.id]) return ''
+  return new URL(path, document.baseURI).href
+}
+
+/** 缩略图加载失败（文件缺失/损坏）：改显占位，避免卡片上留一个碎图图标。 */
+function onPetModelThumbError(pack: PetPack): void {
+  petModelThumbFailed.value = { ...petModelThumbFailed.value, [pack.id]: true }
+  logWarn('读取 3D 形象缩略图失败', { pack: pack.id, path: pack.model_thumb_path ?? '' })
 }
 
 // ---- 智能免打扰 ----
@@ -1349,21 +1608,115 @@ onUnmounted(() => {
       <span class="setting__muted">关掉只是隐藏窗口，提醒仍会记录并进首页的待处理卡片</span>
     </div>
 
-    <div class="setting">
+    <div class="setting setting--top">
       <span class="setting__label">形象</span>
-      <el-select
-        v-model="petPackID"
-        class="setting__select"
-        size="small"
-        @change="savePetSettings"
-      >
-        <el-option v-for="pack in petPacks" :key="pack.id" :label="pack.name" :value="pack.id" />
-      </el-select>
-      <el-button size="small" :loading="petImporting" @click="importPetPack">
-        导入宠物包…
-      </el-button>
+      <div class="petwall">
+        <button
+          v-for="pack in petPacks"
+          :key="pack.id"
+          class="petwall__card"
+          :class="{ 'petwall__card--active': pack.id === petPackID }"
+          :title="pack.description || pack.name"
+          @click="choosePetPack(pack.id)"
+        >
+          <span v-if="pack.kind === PetKind.Builtin" class="petwall__thumb petwall__thumb--builtin">
+            <!-- 内置形象没有素材图，这里画一个缩小版水滴当占位（同一套配色令牌） -->
+            <svg viewBox="0 0 192 208" aria-hidden="true">
+              <path
+                d="M96 40C118 68 154 98 154 132A58 58 0 0 1 38 132C38 98 74 68 96 40Z"
+                fill="var(--color-primary)"
+              />
+              <ellipse cx="74" cy="116" rx="8" ry="10" fill="var(--color-primary-900)" />
+              <ellipse cx="118" cy="116" rx="8" ry="10" fill="var(--color-primary-900)" />
+            </svg>
+          </span>
+          <span
+            v-else-if="pack.kind === PetKind.Model && petModelThumbSrc(pack)"
+            class="petwall__thumb petwall__thumb--model"
+          >
+            <!-- 3D 模型包的缩略图是离线渲的静态 PNG（design D12），不为它初始化 WebGL -->
+            <img
+              :src="petModelThumbSrc(pack)"
+              :alt="pack.name"
+              @error="onPetModelThumbError(pack)"
+            />
+          </span>
+          <span v-else class="petwall__thumb" :style="petThumbStyle(pack)" />
+          <span class="petwall__name">{{ pack.name }}</span>
+        </button>
+
+        <button class="petwall__card petwall__card--add" @click="openPetUpload">
+          <span class="petwall__plus" aria-hidden="true">＋</span>
+          <span class="petwall__name">用自己的图片</span>
+        </button>
+      </div>
+      <input
+        ref="petFileInput"
+        class="petwall__file"
+        type="file"
+        accept="image/png,image/jpeg"
+        @change="onPetFileChange"
+      />
       <span v-if="petHint" class="setting__muted">{{ petHint }}</span>
     </div>
+
+    <div class="setting">
+      <span class="setting__label"></span>
+      <button class="setting__btn" :disabled="petImporting" @click="importPetPack">
+        导入宠物包…
+      </button>
+      <span class="setting__muted">
+        已有 codexpet 素材包（pet.json + 图集）时走这条；日常用上面的「用自己的图片」即可
+      </span>
+    </div>
+
+    <!-- 上传预览：先看清再去背，避免"贴上去才发现背景没去掉" -->
+    <el-dialog
+      v-model="petUploadOpen"
+      title="用这张图做桌面宠物"
+      width="420px"
+      :close-on-click-modal="false"
+    >
+      <div class="petupload">
+        <div class="petupload__preview">
+          <img v-if="petPreviewSrc" class="petupload__img" :src="petPreviewSrc" alt="形象预览" />
+          <span v-else class="setting__muted">还没有选图</span>
+        </div>
+
+        <div class="petupload__row">
+          <span class="setting__label">名字</span>
+          <input v-model="petUploadName" class="setting__input" maxlength="24" />
+        </div>
+
+        <div class="petupload__row">
+          <el-switch
+            :model-value="petRemoveBackground"
+            :disabled="petUploadBusy"
+            @change="onPetCutToggle"
+          />
+          <span class="setting__muted">去掉纯色背景（只对白底/单色底有效）</span>
+        </div>
+
+        <p v-if="petUploadError" class="setting__muted setting__error">{{ petUploadError }}</p>
+        <p v-else class="setting__muted">
+          预览里的棋盘格就是透明区域——贴到桌面上只会有宠物本体。
+        </p>
+      </div>
+      <template #footer>
+        <el-button size="small" :disabled="petUploadBusy" @click="petUploadOpen = false">
+          取消
+        </el-button>
+        <el-button
+          size="small"
+          type="primary"
+          :loading="petUploadBusy"
+          :disabled="!petUploadSource"
+          @click="confirmPetUpload"
+        >
+          用这张
+        </el-button>
+      </template>
+    </el-dialog>
 
     <div class="setting">
       <span class="setting__label">缩放</span>
@@ -1545,5 +1898,121 @@ onUnmounted(() => {
 /* 宠物包下拉：名字可能较长（"内置小宠 / 像素小狗"），给足宽度但别撑破一行 */
 .setting__select {
   width: 200px;
+}
+
+/* 形象卡片墙：一眼看到"有哪些形象"，比名字下拉框少一步想象。
+   卡片高度固定、内容底部对齐，缩略图大小不一时也不会参差。 */
+.setting--top {
+  align-items: flex-start;
+}
+.petwall {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  flex: 1;
+}
+.petwall__card {
+  width: 84px;
+  padding: var(--space-2) var(--space-2) var(--space-1);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  background: var(--bg-raised);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: all var(--motion-fast) var(--ease-standard);
+}
+.petwall__card:hover {
+  border-color: var(--border-strong);
+}
+.petwall__card--active {
+  border-color: var(--color-primary);
+  background: var(--color-primary-soft);
+}
+.petwall__card--add {
+  border-style: dashed;
+  color: var(--text-3);
+}
+.petwall__thumb {
+  width: 56px;
+  height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 图集缩略图靠 background-size/position 只露第一帧（见 petThumbStyle） */
+  background-repeat: no-repeat;
+  background-position: center bottom;
+  background-size: contain;
+}
+.petwall__thumb--builtin svg {
+  width: 48px;
+  height: 52px;
+}
+/* 3D 模型包的缩略图：透明底静态 PNG，等比缩放居中（不裁边） */
+.petwall__thumb--model img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.petwall__name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-xs);
+  color: var(--text-2);
+}
+.petwall__card--active .petwall__name {
+  color: var(--color-primary);
+}
+.petwall__plus {
+  width: 56px;
+  height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--font-size-xl);
+  line-height: 1;
+}
+/* 隐藏的文件框：用卡片代它触达（原生 file input 的样式在各平台不一致） */
+.petwall__file {
+  display: none;
+}
+
+/* 上传预览：棋盘格底 = 透明区域，让用户一眼看出背景有没有去掉 */
+.petupload {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.petupload__preview {
+  height: 200px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-base);
+  background-image: conic-gradient(
+    from 0deg,
+    var(--bg-hover) 0 25%,
+    transparent 0 50%,
+    var(--bg-hover) 0 75%,
+    transparent 0
+  );
+  background-size: 16px 16px;
+}
+.petupload__img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+.petupload__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
 }
 </style>

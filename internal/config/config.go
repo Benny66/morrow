@@ -75,10 +75,20 @@ const (
 	MinPetScale = 0.5
 	// MaxPetScale 见 MinPetScale。
 	MaxPetScale = 2.0
-	// DefaultPetPackID 默认宠物包：内置的程序化绘制形象（不依赖任何素材文件）。
+	// DefaultPetPackID 默认宠物包：内置的 3D 小猫（前端用 three.js 实时渲染 GLB）。
 	// 该 ID 也是 internal/service 里内置素材包的 ID——两处必须一致，
 	// 故 service 侧直接引用本常量，不另写一份字面量。
-	DefaultPetPackID = "builtin"
+	//
+	// 【为什么不叫 "builtin"】"builtin" 一词在本仓同时是 PetKindBuiltin（程序化绘制的形态名）
+	// 与 PetSourceBuiltin（内置来源）。若默认包继续叫 "builtin"，读代码的人看到
+	// pack_id="builtin" + kind="model" 必然要停下来查一遍。两个内置包各有其名。
+	DefaultPetPackID = "builtin-cat"
+	// SproutPetPackID 内置的程序化绘制形象「小满」的保留 ID（kind=builtin，无任何素材文件）。
+	//
+	// 保留 "builtin" 这个老 ID 是有意的：老配置里 pet_pack_id: "builtin" 继续指小满，
+	// 不做配置迁移——无法区分"用户显式选了小满"和"用户从没动过（当时默认就是它）"，
+	// 猜错会把用户主动选的形象换掉。
+	SproutPetPackID = "builtin"
 )
 
 // Config 是应用配置的持久化结构。

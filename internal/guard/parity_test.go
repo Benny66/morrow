@@ -157,6 +157,34 @@ func TestFrontendMirrorsMatchGoSourceOfTruth(t *testing.T) {
 			tsObject: "ProfileStatus",
 			goPrefix: "ProfileStatus",
 		},
+		{
+			// 宠物素材形态：Go 的 PetKindBuiltin/Sprite/Image，前端 lib/pet.ts 镜像
+			// PetKind.Builtin/Sprite/Image。漂移的症状是"某个形象的渲染模式判错"——
+			// 例如单图包被当成图集去 canvas 里裁，结果画出一片空白，且不报错。
+			name:     "宠物素材形态",
+			goPkg:    "internal/service",
+			tsFile:   "frontend/src/lib/pet.ts",
+			tsObject: "PetKind",
+			goPrefix: "PetKind",
+		},
+		{
+			// 单图包的槽位名：清单键名与绑定方法的 slot 参数共用同一组常量。
+			// 漂移会让前端要 "blink" 而后端只认 "blink_eye"，表现为"传了闭眼图却不眨眼"。
+			name:     "宠物单图槽位",
+			goPkg:    "internal/service",
+			tsFile:   "frontend/src/lib/pet.ts",
+			tsObject: "PetSlot",
+			goPrefix: "PetSlot",
+		},
+		{
+			// 去背结果状态：前端据它决定提示文案（已透明 / 不是纯色底 / 已去背）。
+			// 漂移的症状是"提示说反了"——用户会一直换图却永远不知道问题在哪。
+			name:     "宠物去背状态",
+			goPkg:    "internal/service",
+			tsFile:   "frontend/src/lib/pet.ts",
+			tsObject: "PetCutState",
+			goPrefix: "PetCut",
+		},
 	}
 
 	root := projectRoot()

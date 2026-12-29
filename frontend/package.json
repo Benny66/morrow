@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build && node scripts/check-entry-tla.mjs",
+    "build": "vue-tsc --noEmit && vite build && node scripts/check-entry-tla.mjs && node --experimental-strip-types scripts/check-pet-motion.mjs",
     "build:dev": "vite build",
     "typecheck": "vue-tsc --noEmit",
     "preview": "vite preview"
@@ -14,6 +14,7 @@
     "@wailsio/runtime": "3.0.0",
     "element-plus": "^2.14.5",
     "pinia": "^4.0.3",
+    "three": "^0.188.0",
     "vue": "^3.5.0",
     "vue-router": "^5.3.1"
   },

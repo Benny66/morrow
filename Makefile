@@ -19,7 +19,7 @@ EXTRA_TAGS ?= private_mac_apis
 # 递归展开只在使用到它的 recipe 里求值，那时 require-dist 前置检查已通过。
 GO_PKGS = $(shell go list ./... | grep -v node_modules)
 
-.PHONY: help dev dev-mcp build test lint smoke package install gen icon verify-gen require-dist
+.PHONY: help dev dev-mcp build test lint smoke smoke-pet package install gen icon verify-gen require-dist
 
 help: ## 列出所有命令及用途
 	@echo "可用命令："
@@ -75,10 +75,19 @@ test: require-dist ## 运行 Go 测试（含架构护栏）
 lint: require-dist ## 静态检查（gofmt + Go 护栏 + go vet + 前端 ESLint + TS 类型）
 	@test -z "$$(gofmt -l . | grep -v node_modules)" || (echo "gofmt 未通过，请运行 gofmt -w 修复:" && gofmt -l . | grep -v node_modules && exit 1)
 	go test ./internal/guard/ && go vet $(GO_PKGS)
-	cd frontend && npx eslint "src/**/*.{vue,ts,js}" && npm run typecheck
+	cd frontend && npx eslint "src/**/*.{vue,ts,js}" && npm run typecheck && node --experimental-strip-types scripts/check-pet-motion.mjs
 
 smoke: ## 冒烟测试（构建 → 启动 → 断言 → 清理）
 	bash scripts/smoke.sh
+
+# 3D 宠物（kind = model）的冒烟：断言模型真的渲染出来了——app.log 里有
+# 「宠物 3D 模型已就绪」且没有「已退回内置形象」。渲染成功与否在 Go 侧没有任何痕迹，
+# 只有这一条可断言的运行时证据（design D13）。
+# 与 smoke 的差别：本目标用隔离的数据目录（build/bin/smoke-pet/home），
+# 不读用户真实配置（那里的 pet_pack_id 是用户自己的选择）、也不污染真实数据库；
+# 详见 scripts/smoke-pet-model.sh 头部。
+smoke-pet: ## 3D 宠物冒烟（构建 → 启动 → 断言模型已就绪且无回退 → 清理）
+	bash scripts/smoke-pet-model.sh
 
 package: ## 打包真安装包（make package os=windows|macos|linux [scope=user|machine]）
 	bash scripts/package.sh $(os) $(scope)
