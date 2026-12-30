@@ -57,6 +57,8 @@ tools/blender/petcat/__pycache__/
 __pycache__/
 *.pyc
 tools/blender/petcat/*.blend
+tools/blender/pethq/*.blend
+tools/blender/pethq/__pycache__/
 # 本地参考模型（miora 源文件，不入库）
 docs/DCAKcFcProR4hXKSwmVU9PfSDeHnmyohORKz.glb
 # e2e 运行产物
